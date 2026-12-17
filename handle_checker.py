@@ -10,7 +10,7 @@ import aiohttp
 import discord
 
 TOKEN = os.environ.get("DISCORD_TOKEN", "YOUR_DISCORD_BOT_TOKEN")
-CHANNEL_ID = 1582772128267370647
+CHANNEL_ID = YOUR_CHANNEL_ID           # for bot to send handles and reading embeds
 HITS_WEBHOOK = os.environ.get("HITS_WEBHOOK", "").strip()
 
 SEND_INTERVAL = 0.35      # Lower for faster posting; raise if you see 429s / backoff
