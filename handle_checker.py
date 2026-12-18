@@ -58,7 +58,7 @@ def prompt_webhook() -> str:
 
 def prompt_tokens() -> list[str]:
     while True:
-        raw = input("How many bot tokens are you using? ").strip()
+        raw = input("How many bot tokens are you putting? ").strip()
         try:
             count = int(raw)
         except ValueError:
@@ -72,7 +72,7 @@ def prompt_tokens() -> list[str]:
     env_fallback = os.environ.get("DISCORD_TOKEN", "").strip()
     for i in range(1, count + 1):
         while True:
-            prompt = f"Enter bot token #{i}"
+            prompt = f"Enter token {i} of {count}"
             if i == 1 and env_fallback and env_fallback != "YOUR_DISCORD_BOT_TOKEN":
                 prompt += " (or press Enter for DISCORD_TOKEN)"
             token = input(f"{prompt}: ").strip()
@@ -233,12 +233,21 @@ async def report_name(
 
 
 class CheckerBot(discord.Client):
-    def __init__(self, bot_index: int, webhook_url: str, out_file, http_session: aiohttp.ClientSession):
+    def __init__(
+        self,
+        bot_index: int,
+        ready_event: asyncio.Event,
+        webhook_gate: asyncio.Event,
+        out_file,
+        http_session: aiohttp.ClientSession,
+    ):
         intents = discord.Intents.default()
         intents.message_content = True
         super().__init__(intents=intents)
         self.bot_index = bot_index
-        self.webhook_url = webhook_url
+        self.ready_event = ready_event
+        self.webhook_gate = webhook_gate
+        self.webhook_url: str = ""
         self.out_file = out_file
         self.http_session = http_session
         self.pending_batches: dict[int, dict] = {}
@@ -246,7 +255,7 @@ class CheckerBot(discord.Client):
 
     async def process_message_embeds(self, msg: discord.Message):
         state = self.pending_batches.get(msg.id)
-        if not state:
+        if not state or not self.webhook_url:
             return
 
         matched = extract_embed_matches(msg.embeds, state["names"])
@@ -278,10 +287,11 @@ class CheckerBot(discord.Client):
             return
         self.loop_started = True
 
-        print(
-            f"[BOT #{self.bot_index}] Logged in as {self.user} | "
-            f"Channel: {CHANNEL_ID} | Batch size: {BATCH_SIZE}"
-        )
+        print(f"[BOT #{self.bot_index}] Logged in as {self.user}")
+        self.ready_event.set()
+
+        await self.webhook_gate.wait()
+
         channel = self.get_channel(CHANNEL_ID) or await self.fetch_channel(CHANNEL_ID)
         await send_test_webhook(self.http_session, self.webhook_url, self.bot_index)
 
@@ -316,30 +326,52 @@ class CheckerBot(discord.Client):
         await self.close()
 
 
-async def run_all_bots(tokens: list[str], webhook_url: str):
+async def run_all_bots(tokens: list[str]):
     OUT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    ready_events = [asyncio.Event() for _ in tokens]
+    webhook_gate = asyncio.Event()
+
     async with aiohttp.ClientSession() as http_session:
         with open(OUT_FILE, "a", encoding="utf-8") as out_file:
             bots = [
                 CheckerBot(
                     bot_index=idx + 1,
-                    webhook_url=webhook_url,
+                    ready_event=ready_events[idx],
+                    webhook_gate=webhook_gate,
                     out_file=out_file,
                     http_session=http_session,
                 )
                 for idx in range(len(tokens))
             ]
 
-            await asyncio.gather(*(bot.start(token) for bot, token in zip(bots, tokens)))
+            bot_tasks = [
+                asyncio.create_task(bot.start(token))
+                for bot, token in zip(bots, tokens)
+            ]
+
+            try:
+                print(f"Logging in {len(bots)} bots...")
+                await asyncio.gather(*(ev.wait() for ev in ready_events))
+
+                webhook_url = await asyncio.to_thread(prompt_webhook)
+                for bot in bots:
+                    bot.webhook_url = webhook_url
+                webhook_gate.set()
+
+                await asyncio.gather(*bot_tasks)
+            finally:
+                for task in bot_tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*bot_tasks, return_exceptions=True)
 
             if background_tasks:
                 await asyncio.gather(*list(background_tasks), return_exceptions=True)
 
 
 if __name__ == "__main__":
-    webhook_url = prompt_webhook()
     tokens = prompt_tokens()
     try:
-        asyncio.run(run_all_bots(tokens, webhook_url))
+        asyncio.run(run_all_bots(tokens))
     except KeyboardInterrupt:
         print("\nStopped.")
