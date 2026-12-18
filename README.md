@@ -1,5 +1,5 @@
-GUNS.LOL 3C CHECKER
-
+# GUNS.LOL 3C CHECKER
+- dm @vanishedglory on discord for bugs :3
 An asynchronous Discord-based monitoring tool for three-character guns.lol usernames.
 
 GUNS.LOL 3C CHECKER automates candidate generation, Discord embed monitoring, HTTP verification, and webhook notifications to identify potentially available usernames.
