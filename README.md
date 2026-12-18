@@ -27,66 +27,25 @@ Features
 - Configurable checking intervals.
 - Background task management.
 
-How It Works
+Configuration
 
-The application operates through the following stages:
-
-1. Candidate Generation
-
-Generates random three-character combinations using:
-
-- Lowercase letters ("a-z")
-- Numeric digits ("0-9")
-
-This creates a theoretical search space of 46,656 combinations.
-
-2. Discord Submission
-
-Constructs a profile URL for each candidate and sends it to the configured Discord channel.
-
-3. Embed Monitoring
-
-The application monitors Discord messages for automatically generated embeds.
-
-Embeds are classified into three categories:
-
-Status| Description
-Available indicator| Generic guns.lol embed detected
-Taken / Restricted| Custom embed or restricted marker detected
-No embed| No embed detected within the waiting period
-
-4. HTTP Verification
-
-Candidates classified as potentially available undergo an additional HTTP request using aiohttp.
-
-5. Result Processing
-
-Candidates that pass the checks are:
-
-- Saved to a local text file.
-- Displayed in the terminal.
-- Reported through a Discord webhook.
+- BATCH_SIZE = 5 — Number of Guns.lol URLs sent in each Discord message.
+- SEND_INTERVAL = 2.0 — Delay of 2 seconds between sending each batch.
+- MAX_BATCHES = 0 — Maximum number of batches to send. "0" means unlimited.
+- OUT_FILE — Location where available usernames are saved. Default: "Downloads/guns_available.txt".
 
 Workflow
 
-flowchart TD
-A([Start]) --> B[Generate 3-character candidate]
-B --> C[Construct profile URL]
-C --> D[Send URL to Discord]
-D --> E[Monitor message embeds]
-E --> F{Classify embed}
-F -->|Taken / Restricted| G[Skip candidate]
-F -->|No embed| H[Move to next candidate]
-F -->|Potentially available| I[Perform HTTP check]
-I --> J{Verification result}
-J -->|Potential match| K[Save candidate]
-J -->|Unconfirmed| H
-K --> L[Send Discord webhook]
-L --> B
-G --> B
-H --> B
+1. Generate random 3-character usernames.
+2. Group usernames into batches of 5.
+3. Send each batch to the Discord channel.
+4. Wait 2 seconds before sending the next batch.
+5. Process Discord embeds and check profile availability.
+6. Save available usernames to "guns_available.txt".
+7. Send available username notifications through the webhook.
+8. Continue until the batch limit is reached or the bot is stopped
 
-Requirements
+- Requirements
 
 - Python 3.10 or newer
 - Discord bot
