@@ -142,36 +142,3 @@ This project is not affiliated with, endorsed by, or officially associated with 
 License
 
 This project is distributed under the MIT License, subject to the inclusion of a valid MIT LICENSE file.
-
-# Alternative Monitoring Method
-
-The checker uses an asynchronous monitoring approach to process candidates without waiting for each individual embed check to finish before continuing.
-
-Instead of generating a candidate, waiting for its entire verification process, and then moving to the next one, the bot can:
-
-1. Generate a random three-character username.
-2. Send its profile URL to the configured Discord channel.
-3. Immediately continue with the next candidate after the configured sending interval.
-4. Monitor previously sent messages for generated embeds in the background.
-5. Classify and verify candidates independently.
-6. Save and report potential matches while continuing the monitoring process.
-
-Adjustable Sending Interval
-
-The sending interval can be configured to control how frequently candidates are submitted.
-
-For example:
-
-SEND_INTERVAL = 1.5
-
-This sets a 1.5-second delay between consecutive Discord messages.
-
-The interval should be adjusted according to Discord rate limits and actual server responses. Increasing the interval may help reduce rate-limit pressure, but does not guarantee protection from disconnections or restrictions.
-
-Background Monitoring
-
-Embed monitoring runs independently for each submitted message.
-
-This allows the application to continue submitting new candidates while previously submitted URLs are still being processed.
-
-The result is a continuous asynchronous workflow rather than a strictly sequential checking process.
