@@ -1,12 +1,12 @@
 import asyncio
 import json
 import os
-import time
-from pathlib import Path
 import random
 import re
 import string
 import sys
+import time
+from pathlib import Path
 
 import aiohttp
 import discord
@@ -34,6 +34,7 @@ HITS_WEBHOOK = os.environ.get("HITS_WEBHOOK", "").strip()
 
 BATCH_SIZE = 5            # Number of guns.lol/<handle> URLs per Discord message per bot
 SEND_INTERVAL = 4       # Seconds to wait between sends per bot
+STAGGER_DELAY = 1.5     # Seconds to offset each bot's initial send loop
 MAX_BATCHES = 0           # Batches per bot before stopping (0 = unlimited); drives the [sent/total] counter
 OUT_FILE = Path.home() / "Downloads" / "guns_available.txt"
 CONFIG_FILE = Path.home() / ".guns_checker_config.json"
@@ -116,7 +117,7 @@ def _stamp() -> str:
 
 
 # --- live single-line stats: rewrites the same console line in place ---
-_CLEAR_LINE = "\r\x1b[2K"  # carriage return + erase entire line
+_CLEAR_LINE = "\r\x1b[2K"
 _live_stats_text: str = ""
 _live_stats_active: bool = False
 
@@ -141,7 +142,6 @@ def _write_live_line(text: str):
 
 
 def _end_live_line():
-    """Close the live stats line so following output starts on a fresh line."""
     global _live_stats_text, _live_stats_active
     if _live_stats_active:
         sys.stdout.write("\n")
@@ -151,7 +151,6 @@ def _end_live_line():
 
 
 def emit(line: str):
-    """Print a normal log line without destroying the live stats line."""
     if LIVE_STATS_LINE and _live_stats_active:
         sys.stdout.write(_CLEAR_LINE + line + "\n" + _live_stats_text)
         sys.stdout.flush()
@@ -160,7 +159,6 @@ def emit(line: str):
 
 
 def refresh_stats_line():
-    """Redraw the live stats line with the current counters (no-op if not shown)."""
     if LIVE_STATS_LINE and _live_stats_active:
         _write_live_line(_render_stats_line())
 
@@ -213,7 +211,6 @@ async def log_batch_line(bot_index: int, batch_no: int, sent: int, label: str):
     async with stats_lock:
         snap = dict(stats)
     if LIVE_STATS_LINE:
-        # rewrite the same console line instead of stacking a new one per batch
         _write_live_line(_render_stats_line())
         return
     emit(
@@ -573,7 +570,8 @@ async def fetch_datamuse_words(
                 if resp.status != 200:
                     continue
                 items = await resp.json()
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+            log_warn(f"datamuse fetch skipped: {exc}")
             continue
 
         if not isinstance(items, list):
@@ -695,7 +693,7 @@ async def check_page_with_aiohttp(http_session: aiohttp.ClientSession, url: str)
             if contains_claim(body):
                 return "available"
             return "taken"
-    except aiohttp.ClientError:
+    except (aiohttp.ClientError, asyncio.TimeoutError):
         return "taken"
 
 
@@ -720,7 +718,7 @@ async def send_test_webhook(http_session: aiohttp.ClientSession, webhook_url: st
                 log_bot(bot_index, "webhook test embed sent successfully")
             else:
                 log_bot(bot_index, f"webhook test returned HTTP {resp.status}", "warn")
-    except aiohttp.ClientError as exc:
+    except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
         log_bot(bot_index, f"webhook test failed -> {exc}", "err")
 
 
@@ -744,7 +742,7 @@ async def send_hit_webhook(http_session: aiohttp.ClientSession, webhook_url: str
         async with http_session.post(webhook_url, json=payload, timeout=aiohttp.ClientTimeout(total=10)) as resp:
             if resp.status not in (200, 204):
                 log_warn(f"{name} -> HTTP {resp.status}")
-    except aiohttp.ClientError as exc:
+    except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
         log_err(f"{name} -> {exc}")
 
 
@@ -849,10 +847,14 @@ class CheckerBot(discord.Client):
 
         await self.webhook_gate.wait()
 
+        if STAGGER_DELAY > 0 and self.bot_index > 1:
+            await asyncio.sleep(STAGGER_DELAY * (self.bot_index - 1))
+
         channel = self.get_channel(self.cfg["channel_id"]) or await self.fetch_channel(self.cfg["channel_id"])
         await send_test_webhook(self.http_session, self.webhook_url, self.bot_index, self.cfg)
 
         batches = 0
+        consecutive_errors = 0
         while not self.is_closed():
             if MAX_BATCHES and batches >= MAX_BATCHES:
                 break
@@ -864,7 +866,9 @@ class CheckerBot(discord.Client):
 
             content = "\n".join(f"https://guns.lol/{name}" for name in names)
             try:
-                msg = await asyncio.wait_for(channel.send(content), timeout=15.0)
+                # Wait naturally until Discord confirms the message send.
+                msg = await channel.send(content)
+                consecutive_errors = 0
                 batches += 1
                 self.pending_batches[msg.id] = {"names": names, "label": label, "seen": {}}
                 async with stats_lock:
@@ -874,14 +878,14 @@ class CheckerBot(discord.Client):
                     await log_batch_line(self.bot_index, batches, len(names), label)
                 if msg.embeds:
                     await self.process_message_embeds(msg)
-            except asyncio.TimeoutError:
-                log_bot(self.bot_index, f"timed out sending batch #{batches + 1} - refreshing channel...", "warn")
-                try:
-                    channel = await self.fetch_channel(self.cfg["channel_id"])
-                except discord.HTTPException:
-                    pass
-            except discord.HTTPException as exc:
+            except (discord.HTTPException, asyncio.TimeoutError) as exc:
+                consecutive_errors += 1
                 log_bot(self.bot_index, f"sending batch error: {exc}", "err")
+                if consecutive_errors >= 2:
+                    try:
+                        channel = await self.fetch_channel(self.cfg["channel_id"])
+                    except discord.HTTPException:
+                        pass
 
             await asyncio.sleep(SEND_INTERVAL)
 
@@ -890,7 +894,6 @@ class CheckerBot(discord.Client):
 
 async def run_all_bots(cfg: dict, is_new_setup: bool):
     stats["started"] = time.time()
-    # MAX_BATCHES is per bot, so the full plan is MAX_BATCHES * bot count (0 = unlimited -> "?")
     stats["total_batches"] = MAX_BATCHES * len(cfg["tokens"]) if MAX_BATCHES else 0
     OUT_FILE.parent.mkdir(parents=True, exist_ok=True)
     tokens = cfg["tokens"]
